@@ -1,7 +1,7 @@
 # SafePass
 
 A secure password manager with blockchain-powered subscription management. Store your passwords securely with client-side encryption.
-
+https://www.loom.com/share/f8a4bcc16b924f7c94c62e3b2670c474
 ## Features
 
 - Client-side AES-GCM encryption
