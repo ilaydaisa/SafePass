@@ -20,6 +20,10 @@ export class StorageService {
     await db.records.put(record);
   }
 
+  static async saveRecords(records: PasswordRecord[]): Promise<void> {
+    await db.records.bulkPut(records);
+  }
+
   static async getAllRecords(): Promise<PasswordRecord[]> {
     return db.records.toArray();
   }

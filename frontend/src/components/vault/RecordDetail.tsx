@@ -2,7 +2,6 @@ import { useState, useEffect } from 'react';
 import { Eye, EyeOff, Copy, Check } from 'lucide-react';
 import { PasswordRecord } from '../../types';
 import Button from '../ui/Button';
-import { useWalletStore } from '../../store/walletStore';
 import { useVaultStore } from '../../store/vaultStore';
 
 interface RecordDetailProps {
@@ -17,25 +16,20 @@ export default function RecordDetail({ record, onClose }: RecordDetailProps) {
   const [isDecrypting, setIsDecrypting] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   
-  const { encryptionKey } = useWalletStore();
   const { decryptPassword, decryptNotes } = useVaultStore();
 
   useEffect(() => {
-    if (encryptionKey) {
-      handleDecrypt();
-    }
-  }, [encryptionKey]);
+    handleDecrypt();
+  }, [record.id]);
 
   const handleDecrypt = async () => {
-    if (!encryptionKey) return;
-    
     setIsDecrypting(true);
     try {
-      const password = await decryptPassword(record.encryptedPassword, encryptionKey);
+      const password = await decryptPassword(record);
       setDecryptedPassword(password);
       
       if (record.encryptedNotes) {
-        const notes = await decryptNotes(record.encryptedNotes, encryptionKey);
+        const notes = await decryptNotes(record);
         setDecryptedNotes(notes);
       }
     } catch (error) {

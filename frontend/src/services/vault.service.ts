@@ -11,10 +11,8 @@ export class VaultService {
       notes?: string;
       category: string;
     },
-    masterPassword: string
+    key: CryptoKey
   ): Promise<PasswordRecord> {
-    const key = await EncryptionService.deriveKey(masterPassword);
-
     const encryptedPassword = await EncryptionService.encrypt(data.password, key);
     const encryptedNotes = data.notes
       ? await EncryptionService.encrypt(data.notes, key)
@@ -45,18 +43,16 @@ export class VaultService {
 
   static async decryptPassword(
     record: PasswordRecord,
-    masterPassword: string
+    key: CryptoKey
   ): Promise<string> {
-    const key = await EncryptionService.deriveKey(masterPassword);
     return EncryptionService.decrypt(record.encryptedPassword, key);
   }
 
   static async decryptNotes(
     record: PasswordRecord,
-    masterPassword: string
+    key: CryptoKey
   ): Promise<string> {
     if (!record.encryptedNotes) return '';
-    const key = await EncryptionService.deriveKey(masterPassword);
     return EncryptionService.decrypt(record.encryptedNotes, key);
   }
 
@@ -72,15 +68,50 @@ export class VaultService {
     return StorageService.getRecordCount();
   }
 
-  static async verifyMasterPassword(
-    record: PasswordRecord,
-    masterPassword: string
-  ): Promise<boolean> {
-    try {
-      await this.decryptPassword(record, masterPassword);
-      return true;
-    } catch {
-      return false;
+  // Kasayı açar, ilk kullanımda oluşturur. Şifre yanlışsa null döndürür.
+  static async unlock(masterPassword: string): Promise<CryptoKey | null> {
+    if (EncryptionService.hasLegacyVault()) {
+      return this.migrateLegacyVault(masterPassword);
     }
+    if (!EncryptionService.hasMasterPassword()) {
+      return EncryptionService.createVault(masterPassword);
+    }
+    return EncryptionService.openVault(masterPassword);
+  }
+
+  // Eski kasadaki kayıtları yeni anahtarla yeniden şifreler. Eski hash en son
+  // silinir; işlem yarıda kalırsa bir sonraki açılışta güvenle tekrarlanır.
+  private static async migrateLegacyVault(masterPassword: string): Promise<CryptoKey | null> {
+    const oldKey = await EncryptionService.openLegacyVault(masterPassword);
+    if (!oldKey) return null;
+
+    const newKey =
+      (await EncryptionService.openVault(masterPassword)) ??
+      (await EncryptionService.createVault(masterPassword));
+
+    const reencrypt = async (value: string): Promise<string> => {
+      try {
+        await EncryptionService.decrypt(value, newKey);
+        return value; // önceki denemede taşınmış
+      } catch {
+        const plaintext = await EncryptionService.decrypt(value, oldKey);
+        return EncryptionService.encrypt(plaintext, newKey);
+      }
+    };
+
+    const records = await StorageService.getAllRecords();
+    const migrated = await Promise.all(
+      records.map(async (record) => ({
+        ...record,
+        encryptedPassword: await reencrypt(record.encryptedPassword),
+        encryptedNotes: record.encryptedNotes
+          ? await reencrypt(record.encryptedNotes)
+          : undefined,
+      }))
+    );
+
+    await StorageService.saveRecords(migrated);
+    EncryptionService.clearLegacyVault();
+    return newKey;
   }
 }

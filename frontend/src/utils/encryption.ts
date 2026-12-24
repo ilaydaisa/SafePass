@@ -1,53 +1,94 @@
+const VAULT_KEY = 'safepass_vault';
+const VERIFIER_TEXT = 'safepass-verifier';
+const PBKDF2_ITERATIONS = 600000;
+
+// Eski sürüm: sabit salt kullanıyor ve anahtarın kendisini localStorage'a yazıyordu
+const LEGACY_HASH_KEY = 'safepass_master_hash';
+const LEGACY_SALT = 'safepass-salt-v1';
+const LEGACY_ITERATIONS = 100000;
+
+interface VaultMeta {
+  salt: string;
+  iterations: number;
+  verifier: string;
+}
+
 export class EncryptionService {
   private static encoder = new TextEncoder();
   private static decoder = new TextDecoder();
 
-  // Master password hash'ini localStorage'a kaydet
-  static async setMasterPasswordHash(password: string): Promise<void> {
-    const hash = await this.hashPassword(password);
-    localStorage.setItem('safepass_master_hash', hash);
-  }
-
-  // Master password hash'ini kontrol et
-  static async verifyMasterPassword(password: string): Promise<boolean> {
-    const storedHash = localStorage.getItem('safepass_master_hash');
-    if (!storedHash) return false;
-    
-    const hash = await this.hashPassword(password);
-    return hash === storedHash;
-  }
-
-  // Master password var mı kontrol et
   static hasMasterPassword(): boolean {
-    return localStorage.getItem('safepass_master_hash') !== null;
+    return localStorage.getItem(VAULT_KEY) !== null || this.hasLegacyVault();
   }
 
-  // Password'u hash'le
-  private static async hashPassword(password: string): Promise<string> {
-    const key = await this.deriveKey(password);
+  static hasLegacyVault(): boolean {
+    return localStorage.getItem(LEGACY_HASH_KEY) !== null;
+  }
+
+  static clearLegacyVault(): void {
+    localStorage.removeItem(LEGACY_HASH_KEY);
+  }
+
+  // Rastgele salt ile yeni kasa oluşturur. Şifre veya anahtar saklanmaz,
+  // yalnızca salt ve anahtarla şifrelenmiş sabit bir metin saklanır.
+  static async createVault(masterPassword: string): Promise<CryptoKey> {
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const key = await this.deriveKey(masterPassword, salt, PBKDF2_ITERATIONS);
+    const meta: VaultMeta = {
+      salt: btoa(String.fromCharCode(...salt)),
+      iterations: PBKDF2_ITERATIONS,
+      verifier: await this.encrypt(VERIFIER_TEXT, key),
+    };
+    localStorage.setItem(VAULT_KEY, JSON.stringify(meta));
+    return key;
+  }
+
+  // Şifre doğruysa kasa anahtarını, yanlışsa veya kasa yoksa null döndürür
+  static async openVault(masterPassword: string): Promise<CryptoKey | null> {
+    const stored = localStorage.getItem(VAULT_KEY);
+    if (!stored) return null;
+
+    const meta: VaultMeta = JSON.parse(stored);
+    const salt = Uint8Array.from(atob(meta.salt), c => c.charCodeAt(0));
+    const key = await this.deriveKey(masterPassword, salt, meta.iterations);
+    try {
+      return (await this.decrypt(meta.verifier, key)) === VERIFIER_TEXT ? key : null;
+    } catch {
+      return null;
+    }
+  }
+
+  static async openLegacyVault(masterPassword: string): Promise<CryptoKey | null> {
+    const key = await this.deriveKey(
+      masterPassword,
+      this.encoder.encode(LEGACY_SALT),
+      LEGACY_ITERATIONS,
+      true
+    );
     const exported = await crypto.subtle.exportKey('raw', key);
-    return btoa(String.fromCharCode(...new Uint8Array(exported)));
+    const hash = btoa(String.fromCharCode(...new Uint8Array(exported)));
+    return hash === localStorage.getItem(LEGACY_HASH_KEY) ? key : null;
   }
 
-  static async deriveKey(masterPassword: string): Promise<CryptoKey> {
+  private static async deriveKey(
+    masterPassword: string,
+    salt: BufferSource,
+    iterations: number,
+    extractable = false
+  ): Promise<CryptoKey> {
     const keyMaterial = await crypto.subtle.importKey(
       'raw',
       this.encoder.encode(masterPassword),
       { name: 'PBKDF2' },
       false,
-      ['deriveBits', 'deriveKey']
+      ['deriveKey']
     );
 
     return crypto.subtle.deriveKey(
-      {
-        name: 'PBKDF2',
-        salt: this.encoder.encode('safepass-salt-v1'),
-        iterations: 100000,
-        hash: 'SHA-256',
-      },
+      { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
       keyMaterial,
       { name: 'AES-GCM', length: 256 },
-      true,
+      extractable,
       ['encrypt', 'decrypt']
     );
   }

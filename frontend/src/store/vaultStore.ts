@@ -5,13 +5,11 @@ import { VaultService } from '../services/vault.service';
 interface VaultState {
   records: PasswordRecord[];
   isLoading: boolean;
-  masterPassword: string | null;
+  encryptionKey: CryptoKey | null;
   isUnlocked: boolean;
   searchQuery: string;
   selectedCategory: string | null;
   
-  setMasterPassword: (password: string) => void;
-  clearMasterPassword: () => void;
   unlock: (password: string) => Promise<boolean>;
   lock: () => void;
   
@@ -35,43 +33,23 @@ interface VaultState {
 export const useVaultStore = create<VaultState>((set, get) => ({
   records: [],
   isLoading: false,
-  masterPassword: null,
+  encryptionKey: null,
   isUnlocked: false,
   searchQuery: '',
   selectedCategory: null,
 
-  setMasterPassword: (password: string) => {
-    set({ masterPassword: password, isUnlocked: true });
-  },
-
-  clearMasterPassword: () => {
-    set({ masterPassword: null, isUnlocked: false });
-  },
-
   unlock: async (password: string) => {
-    const { EncryptionService } = await import('../utils/encryption');
-    
-    // İlk kez mi kullanılıyor?
-    if (!EncryptionService.hasMasterPassword()) {
-      // Yeni master password oluştur
-      await EncryptionService.setMasterPasswordHash(password);
-      set({ masterPassword: password, isUnlocked: true });
-      return true;
-    }
-    
-    // Mevcut password'u kontrol et
-    const isValid = await EncryptionService.verifyMasterPassword(password);
-    
-    if (isValid) {
-      set({ masterPassword: password, isUnlocked: true });
-      return true;
-    }
-    
-    return false;
+    const encryptionKey = await VaultService.unlock(password);
+    if (!encryptionKey) return false;
+
+    // Eski kasa taşınmış olabilir, kayıtları yeniden oku
+    await get().loadRecords();
+    set({ encryptionKey, isUnlocked: true });
+    return true;
   },
 
   lock: () => {
-    set({ masterPassword: null, isUnlocked: false });
+    set({ encryptionKey: null, isUnlocked: false });
   },
 
   loadRecords: async () => {
@@ -86,12 +64,12 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   },
 
   addRecord: async (data) => {
-    const { masterPassword } = get();
-    if (!masterPassword) throw new Error('Vault is locked');
+    const { encryptionKey } = get();
+    if (!encryptionKey) throw new Error('Vault is locked');
 
     set({ isLoading: true });
     try {
-      await VaultService.addRecord(data, masterPassword);
+      await VaultService.addRecord(data, encryptionKey);
       await get().loadRecords();
     } catch (error) {
       console.error('Add record failed:', error);
@@ -111,15 +89,15 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   },
 
   decryptPassword: async (record: PasswordRecord) => {
-    const { masterPassword } = get();
-    if (!masterPassword) throw new Error('Vault is locked');
-    return VaultService.decryptPassword(record, masterPassword);
+    const { encryptionKey } = get();
+    if (!encryptionKey) throw new Error('Vault is locked');
+    return VaultService.decryptPassword(record, encryptionKey);
   },
 
   decryptNotes: async (record: PasswordRecord) => {
-    const { masterPassword } = get();
-    if (!masterPassword) throw new Error('Vault is locked');
-    return VaultService.decryptNotes(record, masterPassword);
+    const { encryptionKey } = get();
+    if (!encryptionKey) throw new Error('Vault is locked');
+    return VaultService.decryptNotes(record, encryptionKey);
   },
 
   setSearchQuery: (query: string) => {
